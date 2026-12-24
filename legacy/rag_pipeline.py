@@ -1,14 +1,43 @@
 import os
+import re
+import logging
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from langchain_neo4j import Neo4jGraph, GraphCypherQAChain
 from langchain_ollama import ChatOllama
 from langchain_core.prompts import PromptTemplate
 
+# Suppress verbose HTTP request logging from httpx/httpcore/ollama
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+logging.getLogger("neo4j").setLevel(logging.WARNING)
+
+# ==========================================
+# SAFETY: Read-Only Cypher Validator
+# ==========================================
+FORBIDDEN_CYPHER_KEYWORDS = re.compile(
+    r'\b(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|CALL\s+dbms)\b',
+    re.IGNORECASE
+)
+
+
+def validate_cypher_read_only(cypher: str) -> bool:
+    """Returns True if the generated Cypher is safe (read-only)."""
+    if FORBIDDEN_CYPHER_KEYWORDS.search(cypher):
+        logger.warning(f"BLOCKED: Generated Cypher contains write operations: {cypher[:100]}...")
+        return False
+    return True
+
 # ==========================================
 # 1. DATABASE CONNECTION & 2. REFRESH SCHEMA
 # ==========================================
-NEO4J_URI = "bolt://localhost:7687"
-NEO4J_USERNAME = "neo4j"
-NEO4J_PASSWORD = "Shreyu_12"
+NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
+NEO4J_USERNAME = os.getenv("NEO4J_USERNAME", "neo4j")
+NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD")
+if not NEO4J_PASSWORD:
+    raise ValueError("NEO4J_PASSWORD is not set. Please define it in your .env file.")
 
 graph = Neo4jGraph(
     url=NEO4J_URI,
@@ -423,20 +452,15 @@ qa_prompt = PromptTemplate(
 # 5. LLM INITIALIZATION
 # ==========================================
 
-# Text-to-Cypher Model (Temporarily swapped to evaluate engine competence)
-# ==========================================
-# 5. LLM INITIALIZATION
-# ==========================================
-
-# Text-to-Cypher Model (The Specialist Returns)
+# Text-to-Cypher Model (The Specialist)
 cypher_llm = ChatOllama(
-    model="tomasonjo/llama3-text2cypher-demo",
+    model=os.getenv("CYPHER_MODEL", "tomasonjo/llama3-text2cypher-demo"),
     temperature=0.0
 )
 
 # QA Model
 qa_llm = ChatOllama(
-    model="qwen2.5:3b",
+    model=os.getenv("QA_MODEL", "qwen2.5:3b"),
     temperature=0.0
 )
 
@@ -449,40 +473,18 @@ cypher_chain = GraphCypherQAChain.from_llm(
     graph=graph,
     cypher_prompt=cypher_prompt,
     qa_prompt=qa_prompt,
-    verbose=True,
+    verbose=False,
     return_direct=False,   # <--- Use QA LLM to format final answer
     return_intermediate_steps=True,
     allow_dangerous_requests=True
 )
-# ==========================================
-# 7. DEBUG: TEST MODEL DIRECTLY
-# ==========================================
-
-test_prompt = cypher_prompt.format(
-    schema=graph.schema,
-    question="What industries are represented among customers located in Texas?"
-)
-
-print("\n" + "=" * 100)
-print("PROMPT SENT TO MODEL")
-print("=" * 100)
-print(test_prompt)
-
-print("\n" + "=" * 100)
-print("MODEL GENERATED CYPHER")
-print("=" * 100)
-
-debug_response = cypher_llm.invoke(test_prompt)
-
-print(debug_response.content)
-
-print("=" * 100)
 
 # ==========================================
-# 8. INTERACTIVE CLI
+# 7. INTERACTIVE CLI
 # ==========================================
 if __name__ == "__main__":
 
+    # --- Interactive Chat Loop ---
     print("\n" + "=" * 60)
     print("Graph RAG Chatbot Initialized")
     print("Type your questions below.")
@@ -519,9 +521,37 @@ if __name__ == "__main__":
 
             print("\nQUESTION:", user_query)
 
-            response = cypher_chain.invoke(
-                {"query": user_query}
-            )
+            # Retry loop: up to 3 attempts on Cypher syntax errors
+            response = None
+            query_to_send = user_query
+            for attempt in range(3):
+                try:
+                    response = cypher_chain.invoke(
+                        {"query": query_to_send}
+                    )
+
+                    # Safety check: validate generated Cypher is read-only
+                    intermediate = response.get("intermediate_steps", [])
+                    if intermediate and len(intermediate) > 0:
+                        step0 = intermediate[0]
+                        generated_cypher = step0.get("query", str(step0)) if isinstance(step0, dict) else str(step0)
+                        if not validate_cypher_read_only(generated_cypher):
+                            print("🛡️ SAFETY: Blocked a write-operation Cypher query. Retrying...")
+                            query_to_send = f"{user_query}\n\n[IMPORTANT: Generate ONLY read queries using MATCH and RETURN. Never use CREATE, DELETE, SET, or MERGE.]"
+                            continue
+
+                    break  # Success — exit retry loop
+
+                except Exception as retry_err:
+                    if attempt < 2 and "SyntaxError" in str(retry_err):
+                        logger.warning(f"Cypher syntax error on attempt {attempt + 1}, retrying...")
+                        query_to_send = f"{user_query}\n\n[Previous query failed with: {retry_err}. Please regenerate a corrected Cypher query.]"
+                    else:
+                        raise
+
+            if response is None:
+                print("❌ Failed to get a valid response after 3 attempts.")
+                continue
 
             print("\n" + "-" * 60)
 
