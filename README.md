@@ -4,7 +4,7 @@ A local Graph RAG prototype for querying synthetic VasyERP business data stored 
 
 ## Status
 
-This repository is currently being restructured. The original prototype scripts have been moved under `legacy/` while the target architecture is planned in [docs/PLAN.md](docs/PLAN.md).
+This repository is currently being restructured. The original prototype scripts have been moved under `legacy/` while the target architecture is being currently planned.
 
 ## Repository Layout
 
@@ -71,4 +71,4 @@ This repository is currently being restructured. The original prototype scripts 
 
 ## Next Steps
 
-See [docs/PLAN.md](docs/PLAN.md) for the planned architecture and roadmap.
+The planned architecture and roadmap will be soon finalised and pushed to the repo.
