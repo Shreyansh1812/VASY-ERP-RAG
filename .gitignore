@@ -7,13 +7,13 @@ ENV/
 __pycache__/
 *.pyc
 
-# Local data files (Optional: hide raw CSVs if they are massive or sensitive)
+# Local data files
 *.csv
 
 # Environment variables
 .env
 
-#Ingest Pipelines
-ingest.py
+# Track .env.example
+!.env.example
 
 visualisation-schema.png
