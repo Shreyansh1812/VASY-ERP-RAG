@@ -9,6 +9,10 @@ __pycache__/
 
 # Local data files
 *.csv
+*.xlsx
+*.xls
+CSV Files/
+data/
 
 # Environment variables
 .env
